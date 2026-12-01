@@ -5,3 +5,4 @@ projects/*/out/
 projects/*/test/
 projects/*/src/
 projects/*/reviews/
+__pycache__/
