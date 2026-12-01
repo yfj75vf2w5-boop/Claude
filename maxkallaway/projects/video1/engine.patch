@@ -1,0 +1,101 @@
+diff --git a/engine/render.py b/engine/render.py
+index 6feb8a4..67cfca6 100644
+--- a/engine/render.py
++++ b/engine/render.py
+@@ -258,7 +258,7 @@ def build_audio(n, pcs, total, path):
+ class Reader:
+     def __init__(self, n, t0=0.0):
+         self.t0 = t0
+-        self.p = subprocess.Popen([FF, '-v', 'error', '-hwaccel', 'videotoolbox', '-ss', f'{t0:.3f}', '-i', SRCDIR + NAMES[n - 1],
++        self.p = subprocess.Popen([FF, '-v', 'error', *(['-hwaccel', 'videotoolbox'] if sys.platform == 'darwin' else []), '-ss', f'{t0:.3f}', '-i', SRCDIR + NAMES[n - 1],
+                                    '-vf', f'fps={FPS_STR},scale={VW}:{VH}:flags=bicubic', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'],
+                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+         self.k, self.cur = -1, None
+--- a/engine/kw_render.py	2026-12-01 18:57:26.329711607 +0000
++++ b/engine/kw_render.py	2026-12-01 18:57:26.343358514 +0000
+@@ -97,6 +97,30 @@
+ 
+ import anims
+ ANIMS = anims.ANIMS
++CARD_Y = getattr(anims, 'CARD_Y', CARD_Y)
++STACK = getattr(anims, 'STACK', {})   # пікір скриншоттары: dict(files=[...], h=470, y=1160, step=0.6, rot=[..])
++def stack_layers(cfg):
++    out = []
++    n = len(cfg['files']); H_ = cfg.get('h', 470)
++    for j, fn in enumerate(cfg['files']):
++        im = Image.open(fn).convert('RGBA')
++        if 'crop' in cfg and cfg['crop'][j]: im = im.crop(cfg['crop'][j])
++        for bx in (cfg.get('blur', {}).get(j, [])):
++            reg = im.crop(bx).filter(ImageFilter.GaussianBlur(14)); im.paste(reg, bx[:2])
++        w = int(im.width * H_ / im.height); im = im.resize((w, H_), Image.LANCZOS)
++        r = 22; m = Image.new('L', im.size, 0); ImageDraw.Draw(m).rounded_rectangle((0, 0, w - 1, H_ - 1), radius=r, fill=255)
++        bd = 8; sh = 24
++        c = Image.new('RGBA', (w + 2 * bd + 2 * sh, H_ + 2 * bd + 2 * sh), (0, 0, 0, 0))
++        mm = Image.new('L', c.size, 0); ImageDraw.Draw(mm).rounded_rectangle((sh, sh + 8, sh + w + 2 * bd, sh + H_ + 2 * bd + 8), radius=r + bd, fill=110)
++        c.paste((0, 0, 0, 255), (0, 0), mm.filter(ImageFilter.GaussianBlur(14)))
++        ImageDraw.Draw(c).rounded_rectangle((sh, sh, sh + w + 2 * bd, sh + H_ + 2 * bd), radius=r + bd, fill=(255, 255, 255, 255))
++        c.paste(im, (sh + bd, sh + bd), m)
++        rot = cfg.get('rot', [-7, -2, 3, 8])[j % 4]
++        c = c.rotate(rot, resample=Image.BICUBIC, expand=True)
++        out.append(c)
++    span = cfg.get('x1', 984) - cfg.get('x0', 96); wt = out[0].width
++    xs = [cfg.get('x0', 96) + wt / 2 + (span - wt) * (j / max(1, n - 1)) for j in range(n)]
++    return [(c, x) for c, x in zip(out, xs)]
+ N = int(sys.argv[1]); CFG = ANIMS.get(N, dict(cam=[], items=[]))
+ TILE_COLS = [(255, 77, 109), (124, 77, 255), (0, 184, 148)]
+ def build(parts):
+@@ -106,6 +130,7 @@
+         elif p == 'yt': out.append(yt_icon(84))
+         elif p == 'arrow': out.append(arrow())
+         elif isinstance(p, str) and p.startswith('tiles'): out += [reel_tile(92, c) for c in TILE_COLS[:int(p[5:])]]
++        elif p == 'stack': return ('stack', stack_layers(STACK))
+         elif p[0] == 'e': out.append(emoji(p[1], 96))
+         else: out.append(('t', p[1], 64, p[0] == 'h'))
+     return card(out)
+@@ -113,7 +138,7 @@
+ def in_cam(src): return any(a <= src < b for a, b in CFG['cam'])
+ def cam_end(src): return next((b for a, b in CFG['cam'] if a <= src < b), src)
+ 
+-SCHED, ZOOMS = [], []
++SCHED, ZOOMS, EXTRA_SFX = [], [], []
+ def plan(pcs, toks, brk, t, total):
+     """Карточкалар мен 1,2x аралықтарын шығыс уақытпен есептейді (сөз уақыты + 0,1 с)."""
+     global SCHED, ZOOMS
+@@ -128,7 +153,10 @@
+     SCHED = []
+     for k, (t0, ce, im, sfx) in enumerate(raw):
+         nxt = raw[k + 1][0] if k + 1 < len(raw) else total
+-        SCHED.append((t0, min(nxt, ce, t0 + 2.4, total), im, sfx))
++        cap = STACK.get('dur', 4.5) if isinstance(im, tuple) else 2.4
++        SCHED.append((t0, min(nxt, ce, t0 + cap, total), im, sfx))
++        if isinstance(im, tuple):
++            EXTRA_SFX.extend((t0 + j * STACK.get('step', 0.6), sfx) for j in range(1, len(im[1])))
+     # сөйлем жолдары: камерада әр 3-ші жол (1-ден бастап) таза кесумен 1,2x
+     starts = [0] + [i + 1 for i, b in enumerate(brk) if b and i + 1 < len(toks)]
+     ZOOMS = []
+@@ -149,6 +177,16 @@
+     a = next((x for x in SCHED if x[0] <= t < x[1]), None)
+     if not a: return fr
+     t0, _, im, _ = a
++    if isinstance(im, tuple):
++        for j, (c, x) in enumerate(im[1]):
++            tj = t0 + j * STACK.get('step', 0.6)
++            if t < tj: break
++            k = (t - tj) / 0.16
++            sc = 1.0 if k >= 1 else (0.6 + 0.55 * k if k < 0.8 else 1.04 - 0.04 * (k - 0.8) / 0.2)
++            cc = c if sc == 1.0 else c.resize((max(1, int(c.width * sc)), max(1, int(c.height * sc))), Image.BILINEAR)
++            arr = np.asarray(cc).astype(np.float32)
++            R.blend(fr, arr[..., :3], arr[..., 3:] / 255, int(x), STACK.get('y', 1160))
++        return fr
+     k = (t - t0) / 0.16
+     sc = 1.0 if k >= 1 else (0.6 + 0.55 * k if k < 0.8 else 1.04 - 0.04 * (k - 0.8) / 0.2)
+     # тез құрастырылатын топтағы келесі карточка поп жасамай, бірден шығады
+@@ -196,7 +234,7 @@
+ def build_audio(n, pcs, total, path):
+     _orig_audio(n, pcs, total, path)
+     wf = wave.open(path); a = np.frombuffer(wf.readframes(wf.getnframes()), np.int16).reshape(-1, 2).astype(np.float32); wf.close()
+-    for t0, _, _, kind in SCHED:
++    for t0, kind in [(x[0], x[3]) for x in SCHED] + EXTRA_SFX:
+         x = sfx(kind); o = int(t0 * SR)
+         a[o:o + len(x)] += x[:max(0, len(a) - o), None]
+     with wave.open(path, 'wb') as w:
