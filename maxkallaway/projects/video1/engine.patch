@@ -11,8 +11,8 @@ index 6feb8a4..67cfca6 100644
                                     '-vf', f'fps={FPS_STR},scale={VW}:{VH}:flags=bicubic', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'],
                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
          self.k, self.cur = -1, None
---- a/engine/kw_render.py	2026-12-01 18:57:26.329711607 +0000
-+++ b/engine/kw_render.py	2026-12-01 18:57:26.343358514 +0000
+--- a/engine/kw_render.py
++++ b/engine/kw_render.py
 @@ -97,6 +97,30 @@
  
  import anims
@@ -90,7 +90,30 @@ index 6feb8a4..67cfca6 100644
      k = (t - t0) / 0.16
      sc = 1.0 if k >= 1 else (0.6 + 0.55 * k if k < 0.8 else 1.04 - 0.04 * (k - 0.8) / 0.2)
      # тез құрастырылатын топтағы келесі карточка поп жасамай, бірден шығады
-@@ -196,7 +234,7 @@
+@@ -179,6 +217,15 @@
+ # ---------- SFX (синтез, анық естілетін деңгейде) ----------
+ SR = R.SR
+ def sfx(kind):
++    """Жұмсақ «бульк»: төмен жиілікті, қысқа, қатты емес (SFX_VOL — anims.py-да)."""
++    vol = getattr(anims, 'SFX_VOL', 0.55)
++    if getattr(anims, 'SFX_SOFT', False):
++        n = int(SR * 0.12); t = np.arange(n) / SR
++        f0, f1 = {'pop': (620, 330), 'pop2': (700, 380), 'click': (900, 600)}.get(kind, (620, 330))
++        ph = 2 * np.pi * np.cumsum(f1 + (f0 - f1) * np.exp(-t * 45)) / SR
++        x = np.sin(ph) * np.exp(-t * 38)
++        a = int(SR * .006); x[:a] *= np.sin(np.linspace(0, np.pi / 2, a)) ** 2
++        return x / np.abs(x).max() * vol * 32767
+     n = int(SR * (0.22 if kind != 'click' else 0.12)); t = np.arange(n) / SR
+     if kind in ('pop', 'pop2'):
+         f0, f1 = (520, 1250) if kind == 'pop' else (700, 1600)
+@@ -190,13 +237,13 @@
+     else:  # click
+         x = np.sin(2 * np.pi * 2200 * t) * np.exp(-t * 90) + np.random.RandomState(3).randn(n) * np.exp(-t * 200) * 0.4
+     x[:int(SR * .003)] *= np.linspace(0, 1, int(SR * .003))
+-    return x / np.abs(x).max() * 0.55 * 32767
++    return x / np.abs(x).max() * vol * 32767
+ 
+ _orig_audio = R.build_audio
  def build_audio(n, pcs, total, path):
      _orig_audio(n, pcs, total, path)
      wf = wave.open(path); a = np.frombuffer(wf.readframes(wf.getnframes()), np.int16).reshape(-1, 2).astype(np.float32); wf.close()
